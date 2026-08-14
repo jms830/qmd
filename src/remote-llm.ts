@@ -6,6 +6,8 @@
  * Text generation remains local-only through HybridLLM.
  */
 
+import { execSync } from "node:child_process";
+
 import type {
   LLM,
   EmbedOptions,
@@ -605,6 +607,97 @@ async function fetchWithTimeout(
 // =============================================================================
 
 /**
+ * Per-process cache of API keys resolved via a `*_api_key_cmd`, keyed by the
+ * COMMAND STRING rather than by stage: two stages sharing one command should
+ * run it once, and two stages with different commands must not share a result.
+ * Keying by stage instead lets the first resolved stage answer for every later
+ * one, which silently masks a broken command in any other stage.
+ */
+const apiKeyCmdCache = new Map<string, string>();
+
+/**
+ * Resolve an API key for a remote stage, trying (in order): an explicit
+ * value, then a shell command whose trimmed stdout is used as the key.
+ *
+ * The command is executed synchronously and its result cached per stage for
+ * the lifetime of the process — it will not be re-run on every request.
+ * Throws immediately, naming the failing command, if the command exits
+ * non-zero or produces empty output — this is deliberately NOT swallowed
+ * into a silent fallback, since that would surface only as a confusing 401
+ * from the remote API much later.
+ */
+function usableKey(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  // A dotenvx-encrypted value is CIPHERTEXT, not a key. Runtimes with their own
+  // non-dotenvx-aware .env loader (Bun is one) read `.env` directly and inject
+  // `encrypted:...` into every child process, where it beats a correctly
+  // configured `*_api_key_cmd` in the precedence chain below and surfaces much
+  // later as an opaque `401 Missing Authentication header`. Treat it as absent
+  // so resolution falls through to a source that can actually decrypt.
+  if (trimmed.startsWith("encrypted:")) return undefined;
+  return trimmed;
+}
+
+function resolveApiKey(
+  stage: "embed" | "rerank" | "expand",
+  envKey: string | undefined,
+  yamlKey: string | undefined,
+  keyCmd: string | undefined
+): string | undefined {
+  const direct = usableKey(envKey) ?? usableKey(yamlKey);
+  if (direct) return direct;
+  if (!keyCmd) return undefined;
+
+  const cached = apiKeyCmdCache.get(keyCmd);
+  if (cached !== undefined) return cached;
+
+  let stdout: string;
+  try {
+    stdout = execSync(keyCmd, { encoding: "utf8" }).toString();
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `${stage}_api_key_cmd failed: \`${keyCmd}\` (${detail})`
+    );
+  }
+
+  const key = usableKey(stdout);
+  if (!key) {
+    throw new Error(
+      `${stage}_api_key_cmd produced no usable key: \`${keyCmd}\``
+    );
+  }
+
+  apiKeyCmdCache.set(keyCmd, key);
+  return key;
+}
+
+/**
+ * Fail fast, before any expensive local work (query expansion, embedding)
+ * runs, when a remote stage is configured (its `*_api_url` is set) but no
+ * API key resolved for it. Without this, a missing key surfaces only as a
+ * 401 from the remote API after local query expansion has already run.
+ */
+function assertKeyResolved(
+  stage: "embed" | "rerank" | "expand",
+  apiUrl: string | undefined,
+  key: string | undefined
+): void {
+  if (!apiUrl || key) return;
+  const STAGE_ENV: Record<typeof stage, string> = {
+    embed: "QMD_EMBED_API_KEY",
+    rerank: "QMD_RERANK_API_KEY",
+    expand: "QMD_EXPAND_API_KEY",
+  };
+  throw new Error(
+    `Remote ${stage} API is configured (${stage}_api_url is set) but no API key resolved. ` +
+    `Set ${STAGE_ENV[stage]} in the environment, or ${stage}_api_key / ${stage}_api_key_cmd ` +
+    `in the models: section of the config.`
+  );
+}
+
+/**
  * Create a RemoteLLMConfig from environment variables and optional YAML config.
  * Returns null if remote embedding is not configured.
  */
@@ -612,12 +705,15 @@ export function remoteConfigFromEnv(yamlModels?: {
   embed_api_url?: string;
   embed_api_model?: string;
   embed_api_key?: string;
+  embed_api_key_cmd?: string;
   rerank_api_url?: string;
   rerank_api_model?: string;
   rerank_api_key?: string;
+  rerank_api_key_cmd?: string;
   expand_api_url?: string;
   expand_api_model?: string;
   expand_api_key?: string;
+  expand_api_key_cmd?: string;
 }): RemoteLLMConfig | null {
   const embedApiUrl = process.env.QMD_EMBED_API_URL || yamlModels?.embed_api_url;
   const embedApiModel = process.env.QMD_EMBED_API_MODEL || yamlModels?.embed_api_model;
@@ -637,16 +733,44 @@ export function remoteConfigFromEnv(yamlModels?: {
     );
   }
 
+  const rerankApiUrl = process.env.QMD_RERANK_API_URL || yamlModels?.rerank_api_url;
+  const expandApiUrl = process.env.QMD_EXPAND_API_URL || yamlModels?.expand_api_url;
+
+  const embedApiKey = resolveApiKey(
+    "embed",
+    process.env.QMD_EMBED_API_KEY,
+    yamlModels?.embed_api_key,
+    yamlModels?.embed_api_key_cmd
+  );
+  const rerankApiKey = resolveApiKey(
+    "rerank",
+    process.env.QMD_RERANK_API_KEY,
+    yamlModels?.rerank_api_key,
+    yamlModels?.rerank_api_key_cmd
+  );
+  const expandApiKey = resolveApiKey(
+    "expand",
+    process.env.QMD_EXPAND_API_KEY,
+    yamlModels?.expand_api_key,
+    yamlModels?.expand_api_key_cmd
+  );
+
+  // Preflight: catch an unresolvable key for any configured remote stage
+  // here, before the caller does any expensive local work.
+  assertKeyResolved("embed", embedApiUrl, embedApiKey);
+  assertKeyResolved("rerank", rerankApiUrl, rerankApiKey);
+  assertKeyResolved("expand", expandApiUrl, expandApiKey);
+
   return {
     embedApiUrl,
     embedApiModel,
-    embedApiKey: process.env.QMD_EMBED_API_KEY || yamlModels?.embed_api_key,
-    rerankApiUrl: process.env.QMD_RERANK_API_URL || yamlModels?.rerank_api_url,
+    embedApiKey,
+    rerankApiUrl,
     rerankApiModel: process.env.QMD_RERANK_API_MODEL || yamlModels?.rerank_api_model,
-    rerankApiKey: process.env.QMD_RERANK_API_KEY || yamlModels?.rerank_api_key,
-    expandApiUrl: process.env.QMD_EXPAND_API_URL || yamlModels?.expand_api_url,
+    rerankApiKey,
+    expandApiUrl,
     expandApiModel: process.env.QMD_EXPAND_API_MODEL || yamlModels?.expand_api_model,
-    expandApiKey: process.env.QMD_EXPAND_API_KEY || yamlModels?.expand_api_key,
+    expandApiKey,
     connectTimeoutMs: parseEnvInt("QMD_REMOTE_CONNECT_TIMEOUT", 5000),
     embedReadTimeoutMs: parseEnvInt("QMD_REMOTE_READ_TIMEOUT", 30000),
     rerankReadTimeoutMs: parseEnvInt("QMD_REMOTE_RERANK_TIMEOUT", 60000),

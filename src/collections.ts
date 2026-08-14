@@ -46,18 +46,29 @@ export interface ModelsConfig {
   embed_api_model?: string;
   /** Bearer token for remote embedding API */
   embed_api_key?: string;
+  /** Shell command whose trimmed stdout is used as the embedding API key
+   *  when embed_api_key is unset (e.g. for a key stored in an encrypted
+   *  env file that only resolves under a decrypting wrapper). Run once per
+   *  process. */
+  embed_api_key_cmd?: string;
   /** Remote rerank API base URL (defaults to embed_api_url) */
   rerank_api_url?: string;
   /** Remote rerank model name */
   rerank_api_model?: string;
   /** Bearer token for remote rerank API */
   rerank_api_key?: string;
+  /** Shell command whose trimmed stdout is used as the rerank API key
+   *  when rerank_api_key is unset. Run once per process. */
+  rerank_api_key_cmd?: string;
   /** Remote query expansion API base URL */
   expand_api_url?: string;
   /** Remote query expansion chat model name */
   expand_api_model?: string;
   /** Bearer token for remote query expansion API */
   expand_api_key?: string;
+  /** Shell command whose trimmed stdout is used as the expand API key
+   *  when expand_api_key is unset. Run once per process. */
+  expand_api_key_cmd?: string;
 }
 
 /**
