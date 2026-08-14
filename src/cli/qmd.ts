@@ -37,7 +37,6 @@ import {
   getEmbeddingFingerprint,
   chunkDocumentByTokens,
   chunkDocumentByApproxTokens,
-  clearCache,
   getCacheKey,
   getCachedResult,
   setCachedResult,
@@ -905,8 +904,18 @@ async function updateCollections(): Promise<void> {
   const storeInstance = getStore();
   // Collections are defined in YAML; no duplicate cleanup needed.
 
-  // Clear Ollama cache on update
-  clearCache(db);
+  // NOTE (fork, 2026-08-14): deliberately NOT clearing llm_cache here.
+  // This used to be `clearCache(db)` ("Clear Ollama cache on update"), which is
+  // `DELETE FROM llm_cache` -- it wiped the QUERY EXPANSION cache on every
+  // update. Expansion is keyed by (query, model) and is independent of corpus
+  // content, so a reindex cannot invalidate it; rerank entries key on the chunk
+  // TEXT, so changed content yields a different key and old rows become
+  // unreachable rather than wrong. The wipe was therefore GC, not correctness --
+  // and growth is already bounded by the 1000-row LRU trim in setCachedResult.
+  // Cost of the wipe here: local expansion is CPU-bound (~120s/query on this
+  // 4-core ARM box), and the nightly refresh runs `update`, so every morning
+  // every query went cold again. Use `qmd cleanup` to clear the cache on
+  // purpose.
 
   const collections = listCollections(db);
 
@@ -1914,8 +1923,10 @@ async function indexFiles(pwd?: string, globPattern: string = DEFAULT_GLOB, coll
   const now = new Date().toISOString();
   const excludeDirs = ["node_modules", ".git", ".cache", "vendor", "dist", "build"];
 
-  // Clear Ollama cache on index
-  clearCache(db);
+  // NOTE (fork, 2026-08-14): llm_cache wipe removed here too -- see the longer
+  // note on the same removal in the `update` path above. Same reasoning:
+  // expansion entries are content-independent, rerank entries self-invalidate
+  // via their chunk-text key, and the LRU trim already bounds the table.
 
   // Collection name must be provided (from YAML)
   if (!collectionName) {

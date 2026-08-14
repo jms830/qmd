@@ -500,7 +500,10 @@ export async function createStore(options: StoreOptions): Promise<QMDStore> {
         ? collections.filter(c => updateOpts.collections!.includes(c.name))
         : collections;
 
-      internal.clearCache();
+      // NOTE (fork, 2026-08-14): llm_cache wipe removed -- expansion entries are
+      // keyed by (query, model) and survive a reindex correctly; see the note in
+      // src/cli/qmd.ts `update`. Clearing it cost ~120s of CPU-bound local
+      // re-expansion per query after every refresh.
 
       let totalIndexed = 0, totalUpdated = 0, totalUnchanged = 0, totalRemoved = 0, totalSkipped = 0;
 
