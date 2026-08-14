@@ -875,7 +875,11 @@ function isCpuModeRequested(): boolean {
 }
 
 export class LlamaCpp implements LLM {
-  private readonly _ciMode = !!process.env.CI;
+  // Local fork: upstream keyed this on `CI`, but `!!process.env.CI` is TRUE for the
+  // string "false", so `CI=false qmd ...` silently disabled every local LLM op
+  // (embed fallback, rerank, query expansion) instead of enabling them. Use a
+  // dedicated flag with no ambient value: only QMD_DISABLE_LLM=1 disables.
+  private readonly _ciMode = !!process.env.QMD_DISABLE_LLM;
   private llama: Llama | null = null;
   private embedModel: LlamaModel | null = null;
   private embedModelPath: string | null = null;
@@ -1547,7 +1551,7 @@ export class LlamaCpp implements LLM {
    * Uses Promise.all for parallel embedding - node-llama-cpp handles batching internally
    */
   async embedBatch(texts: string[], options: EmbedOptions = {}): Promise<(EmbeddingResult | null)[]> {
-    if (this._ciMode) throw new Error("LLM operations are disabled in CI (set CI=true)");
+    if (this._ciMode) throw new Error("LLM operations are disabled (QMD_DISABLE_LLM is set)");
     // Ping activity at start to keep models alive during this operation
     this.touchActivity();
 
@@ -1614,7 +1618,7 @@ export class LlamaCpp implements LLM {
   }
 
   async generate(prompt: string, options: GenerateOptions = {}): Promise<GenerateResult | null> {
-    if (this._ciMode) throw new Error("LLM operations are disabled in CI (set CI=true)");
+    if (this._ciMode) throw new Error("LLM operations are disabled (QMD_DISABLE_LLM is set)");
     // Ping activity at start to keep models alive during this operation
     this.touchActivity();
 
@@ -1675,7 +1679,7 @@ export class LlamaCpp implements LLM {
   // ==========================================================================
 
   async expandQuery(query: string, options: LLMExpandQueryOptions = {}): Promise<Queryable[]> {
-    if (this._ciMode) throw new Error("LLM operations are disabled in CI (set CI=true)");
+    if (this._ciMode) throw new Error("LLM operations are disabled (QMD_DISABLE_LLM is set)");
     options.onModelUsed?.(this.expandModelName);
     // Ping activity at start to keep models alive during this operation
     this.touchActivity();
@@ -1783,7 +1787,7 @@ export class LlamaCpp implements LLM {
     documents: RerankDocument[],
     options: RerankOptions = {}
   ): Promise<RerankResult> {
-    if (this._ciMode) throw new Error("LLM operations are disabled in CI (set CI=true)");
+    if (this._ciMode) throw new Error("LLM operations are disabled (QMD_DISABLE_LLM is set)");
     // Ping activity at start to keep models alive during this operation
     this.touchActivity();
 

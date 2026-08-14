@@ -1305,6 +1305,8 @@ describe("Caching", () => {
     } finally {
       await cleanupTestDb(store);
     }
+  });
+
   test("expandQuery cache separates local and remote expansion models", async () => {
     const store = await createTestStore();
     const query = "same expansion query";
